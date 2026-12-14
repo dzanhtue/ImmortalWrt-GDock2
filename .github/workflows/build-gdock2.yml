@@ -73,7 +73,7 @@ jobs:
 
       - name: Đóng gói và tạo bản Release
         uses: softprops/action-gh-release@v2
-        with:
+      
       - name: Thêm Passwall feeds & Cập nhật feeds
         working-directory: openwrt
         run: |
