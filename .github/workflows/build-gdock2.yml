@@ -1,0 +1,80 @@
+name: Build ImmortalWrt for G-Dock 2.0
+
+on:
+  workflow_dispatch:
+    inputs:
+      branch:
+        description: 'Nhánh ImmortalWrt (openwrt-24.10 hoặc openwrt-25.12)'
+        required: true
+        default: 'openwrt-24.10'
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-22.04
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Cài đặt thư viện biên dịch
+        run: |
+          sudo rm -rf /etc/apt/sources.list.d/* /usr/share/dotnet /usr/local/lib/android /opt/ghc
+          sudo -E apt-get -qq update
+          sudo -E apt-get -qq install -y ack antlr3 asciidoc autoconf automake autopoint binutils bison build-essential \
+            bzip2 ccache cmake cpio curl device-tree-compiler fastjar flex gawk gettext gcc-multilib g++-multilib \
+            git gperf haveged help2man intltool libc6-dev-i386 libelf-dev libglib2.0-dev libgmp3-dev libltdl-dev \
+            libmpc-dev libmpfr-dev libncurses5-dev libncursesw5-dev libreadline-dev libssl-dev libtool lrzsz \
+            mkisofs msmtp nano ninja-build p7zip p7zip-full patch pkgconf python2.7 python3 python3-pyelftools \
+            python3-setuptools qemu-utils rsync scons squashfs-tools subversion swig texinfo uglifyjs upx-ucl \
+            unzip vim wget xmlto xxd zlib1g-dev
+          sudo -E apt-get -qq autoremove --purge
+          sudo -E apt-get -qq clean
+
+      - name: Giải phóng dung lượng ổ cứng runner
+        run: |
+          sudo swapoff -a
+          sudo rm -f /swapfile
+          df -hT
+
+      - name: Clone source ImmortalWrt
+        run: |
+          git clone -b ${{ github.event.inputs.branch || 'openwrt-24.10' }} --single-branch https://github.com/immortalwrt/immortalwrt.git openwrt
+
+      - name: Thêm Passwall feeds & Cập nhật feeds
+        working-directory: openwrt
+        run: |
+          echo "src-git passwall_packages https://github.com/xiaorouji/openwrt-passwall-packages.git;main" >> feeds.conf.default
+          echo "src-git passwall https://github.com/xiaorouji/openwrt-passwall.git;main" >> feeds.conf.default
+          ./scripts/feeds update -a
+          ./scripts/feeds install -a
+
+      - name: Nạp cấu hình G-Dock 2.0
+        working-directory: openwrt
+        run: |
+          cp ../gdock2.config .config
+          make defconfig
+
+      - name: Tải mã nguồn các gói (make download)
+        working-directory: openwrt
+        run: |
+          make download -j8
+          find dl -size -1024c -exec ls -l {} \;
+          find dl -size -1024c -exec rm -f {} \;
+
+      - name: Biên dịch Firmware
+        working-directory: openwrt
+        run: |
+          echo -e "$(nproc) thread compile"
+          make -j$(nproc) || make -j1 V=s
+
+      - name: Đóng gói và tạo bản Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: GDock2-${{ github.event.inputs.branch || 'openwrt-24.10' }}-${{ github.run_number }}
+          name: ImmortalWrt G-Dock 2.0 (${{ github.event.inputs.branch || 'openwrt-24.10' }}) - Build #${{ github.run_number }}
+          files: |
+            openwrt/bin/targets/ipq40xx/generic/*squashfs-sysupgrade.bin
+            openwrt/bin/targets/ipq40xx/generic/*factory.ubi
