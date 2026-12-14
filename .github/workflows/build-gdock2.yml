@@ -1,17 +1,13 @@
-
-name: Build ImmortalWrt for G-Dock 2.0
+name: Build DoanDuy ImmortalWrt - G-Dock 2.0
 
 on:
   workflow_dispatch:
     inputs:
-      branch:
-        description: 'Nhánh ImmortalWrt (openwrt-24.10 hoặc openwrt-25.12)'
+      build_adguard:
+        description: 'Tích hợp AdGuard Home'
         required: true
-        default: 'openwrt-24.10'
-        type: choice
-        options:
-          - openwrt-24.10
-          - openwrt-25.12
+        type: boolean
+        default: true
 
 permissions:
   contents: write
@@ -21,158 +17,168 @@ jobs:
     runs-on: ubuntu-22.04
 
     steps:
-      # 1. Lấy mã nguồn repository
+      # 1. Checkout repository của bạn
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      # 2. Cài đặt thư viện biên dịch
-      - name: Cài đặt thư viện biên dịch
+      # 2. Cài thư viện biên dịch
+      - name: Install build dependencies
         run: |
-          sudo rm -rf /etc/apt/sources.list.d/* /usr/share/dotnet /usr/local/lib/android /opt/ghc
-          sudo -E apt-get -qq update
+          sudo apt-get update
+          sudo apt-get install -y \
+            build-essential clang flex bison g++ gawk \
+            gcc-multilib g++-multilib gettext git \
+            libncurses-dev libssl-dev python3-dev \
+            rsync unzip zlib1g-dev file wget curl \
+            time xsltproc ccache rename
 
-          sudo -E apt-get -qq install -y \
-            ack antlr3 asciidoc autoconf automake autopoint binutils bison build-essential \
-            bzip2 ccache cmake cpio curl device-tree-compiler fastjar flex gawk gettext \
-            gcc-multilib g++-multilib git gperf haveged help2man intltool libc6-dev-i386 \
-            libelf-dev libglib2.0-dev libgmp3-dev libltdl-dev libmpc-dev libmpfr-dev \
-            libncurses5-dev libncursesw5-dev libreadline-dev libssl-dev libtool lrzsz \
-            mkisofs msmtp nano ninja-build p7zip p7zip-full patch pkgconf python3 \
-            python3-pyelftools python3-setuptools qemu-utils rsync scons squashfs-tools \
-            subversion swig texinfo uglifyjs upx-ucl unzip vim wget xmlto xxd zlib1g-dev
-
-          sudo -E apt-get -qq autoremove --purge
-          sudo -E apt-get -qq clean
-
-      # 3. Giải phóng dung lượng
-      - name: Giải phóng dung lượng ổ cứng runner
+      # 3. Clone nguồn DoanDuy
+      - name: Clone DoanDuy source
         run: |
-          sudo swapoff -a
-          sudo rm -f /swapfile
-          df -hT
-
-      # 4. Clone ImmortalWrt
-      - name: Clone source ImmortalWrt
-        run: |
-          BRANCH="${{ github.event.inputs.branch || 'openwrt-24.10' }}"
-
           git clone \
-            -b "$BRANCH" \
-            --single-branch \
-            https://github.com/immortalwrt/immortalwrt.git \
+            --depth 1 \
+            -b master-passwall \
+            https://github.com/Doanduy09/Duydoan-IPQ-MTK.git \
             openwrt
 
-      # 5. Thêm Passwall feeds và cập nhật
-      - name: Thêm Passwall feeds & Cập nhật feeds
+          cd openwrt
+          echo "===== SOURCE VERSION ====="
+          git log -1 --oneline
+
+      # 4. Thêm AdGuard Home feed
+      - name: Add AdGuard Home feed
+        if: ${{ inputs.build_adguard }}
         working-directory: openwrt
         run: |
           set -e
 
-          # Xóa khai báo Passwall cũ nếu có
-          sed -i '/passwall/d' feeds.conf.default
+          sed -i '/adguardhome/d' feeds.conf.default
 
-          # Thêm repository Passwall chính thức
-          cat > /tmp/passwall-feeds <<'EOF'
-          src-git passwall_packages https://github.com/Openwrt-Passwall/openwrt-passwall-packages.git;main
-          src-git passwall_luci https://github.com/Openwrt-Passwall/openwrt-passwall.git;main
-          EOF
+          echo "src-git adguardhome https://github.com/kenzok78/luci-app-adguardhome.git" >> feeds.conf.default
 
-          cat /tmp/passwall-feeds feeds.conf.default > feeds.conf.default.new
-          mv feeds.conf.default.new feeds.conf.default
-
-          echo "===== PASSWALL FEEDS ====="
-          grep passwall feeds.conf.default
-
-          # Tải và cài đặt toàn bộ feeds
+          echo "===== UPDATE FEEDS ====="
           ./scripts/feeds update -a
           ./scripts/feeds install -a
 
-          # Kiểm tra thư mục Passwall
-          test -d feeds/passwall_packages
-          test -d feeds/passwall_luci
+          echo "===== CHECK ADGUARD FEED ====="
+          test -d feeds/adguardhome
 
-          echo "PASSWALL FEEDS OK"
-
-      # 6. Nạp cấu hình G-Dock 2.0
-      - name: Nạp cấu hình G-Dock 2.0
+      # 5. Nạp cấu hình R619AC 128M
+      - name: Configure G-Dock 2.0
         working-directory: openwrt
         run: |
           set -e
 
-          cp ../gdock2.config .config
+          # Sử dụng cấu hình gốc của DoanDuy
+          cp ipq40xx_generic.config .config
+
+          # Bổ sung USB Storage và hệ thống file
+          cat >> .config <<'EOF'
+          CONFIG_PACKAGE_kmod-usb-storage=y
+          CONFIG_PACKAGE_kmod-fs-ext4=y
+          CONFIG_PACKAGE_kmod-fs-exfat=y
+          CONFIG_PACKAGE_block-mount=y
+          EOF
+
+          # Bật AdGuard Home nếu được chọn
+          if [ "${{ inputs.build_adguard }}" = "true" ]; then
+            echo "CONFIG_PACKAGE_luci-app-adguardhome=y" >> .config
+          fi
 
           # Chuẩn hóa cấu hình
           make defconfig
 
           echo "===== CHECK DEVICE ====="
-          grep -E 'CONFIG_TARGET_ipq40xx|CONFIG_TARGET_DEVICE' .config
+          grep 'CONFIG_TARGET_DEVICE_ipq40xx_generic_DEVICE_p2w_r619ac-128m=y' .config
 
-          echo "===== CHECK PASSWALL ====="
-          grep -E 'CONFIG_PACKAGE_luci-app-passwall|CONFIG_PACKAGE_luci-app-adguardhome|CONFIG_PACKAGE_luci-app-ttyd' .config || true
+          echo "===== CHECK PASSWALL 2 ====="
+          grep -E 'CONFIG_PACKAGE_luci-app-passwall2=y|CONFIG_PACKAGE_sing-box=y' .config
 
-          # Bắt lỗi nếu Passwall hoặc AdGuard bị loại
-          grep -q '^CONFIG_PACKAGE_luci-app-passwall=y' .config
-          grep -q '^CONFIG_PACKAGE_luci-app-adguardhome=y' .config
+          # Kiểm tra lựa chọn package
+          grep -q '^CONFIG_PACKAGE_luci-app-passwall2=y' .config
+          grep -q '^CONFIG_PACKAGE_sing-box=y' .config
 
-          echo "GDock2 CONFIG OK"
+          if [ "${{ inputs.build_adguard }}" = "true" ]; then
+            grep -q '^CONFIG_PACKAGE_luci-app-adguardhome=y' .config
+          fi
 
-      # 7. Tải mã nguồn các gói
-      - name: Tải mã nguồn các gói (make download)
+          echo "CONFIGURATION OK"
+
+      # 6. Tải mã nguồn các package
+      - name: Download packages
         working-directory: openwrt
         run: |
           make download -j8
+          find dl -size -1024c -delete
 
-          find dl -size -1024c -exec ls -l {} \;
-          find dl -size -1024c -exec rm -f {} \;
-
-      # 8. Biên dịch firmware
-      - name: Biên dịch Firmware
+      # 7. Biên dịch firmware
+      - name: Compile firmware
         working-directory: openwrt
         run: |
-          echo "===== BUILD INFORMATION ====="
-          echo "$(nproc) threads compile"
-
-          echo "===== START COMPILING ====="
+          echo "===== BUILD G-DOCK 2.0 ====="
+          echo "CPU THREADS: $(nproc)"
 
           make -j$(nproc) || make -j1 V=s
 
-      # 9. Kiểm tra firmware đầu ra
-      - name: Kiểm tra firmware
+      # 8. Kiểm tra firmware
+      - name: Check firmware output
         working-directory: openwrt
         run: |
-          echo "===== FIRMWARE OUTPUT ====="
+          set -e
 
+          echo "===== OUTPUT FILES ====="
           ls -lah bin/targets/ipq40xx/generic/
 
           find bin/targets/ipq40xx/generic/ \
             -type f \
-            \( -name '*squashfs-sysupgrade.bin' -o -name '*factory.ubi' \)
+            \( -name '*p2w_r619ac-128m*' -o -name 'sha256sums' \)
 
-      # 10. Đóng gói và tạo Release
-      - name: Đóng gói và tạo bản Release
+          mkdir -p ../firmware
+
+          find bin/targets/ipq40xx/generic/ \
+            -type f \
+            \( -name '*p2w_r619ac-128m*' -o -name 'sha256sums' \) \
+            -exec cp {} ../firmware/ \;
+
+          test -n "$(find ../firmware -type f -name '*sysupgrade*' -print -quit)"
+
+      # 9. Upload firmware lên Actions
+      - name: Upload firmware artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: GDock2-R619AC-128M
+          path: firmware/*
+          retention-days: 14
+
+      # 10. Tạo GitHub Release
+      - name: Publish firmware release
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: GDock2-${{ github.event.inputs.branch || 'openwrt-24.10' }}-${{ github.run_number }}
-          name: ImmortalWrt G-Dock 2.0 (${{ github.event.inputs.branch || 'openwrt-24.10' }}) - Build #${{ github.run_number }}
+          tag_name: GDock2-DoanDuy-${{ github.run_number }}
+          name: G-Dock 2.0 DoanDuy Passwall2 Build #${{ github.run_number }}
           body: |
-            ImmortalWrt Firmware for G-Dock 2.0
-            Device: P&W R619AC
-            NAND: 128MB
-            Target: IPQ40xx
+            G-Dock 2.0 - P&W R619AC 128M
+
+            Source: DoanDuy ImmortalWrt
+            Branch: master-passwall
+            Target: Qualcomm IPQ40xx
+            Profile: p2w_r619ac-128m
+            Kernel: 6.18
 
             Included:
             - LuCI Vietnamese
-            - Passwall
-            - Xray
+            - Argon Theme
+            - Passwall 2
             - Sing-box
-            - AdGuard Home
+            - AdGuard Home (if enabled)
             - USB Storage
             - EXT4 / EXFAT
+            - USB 4G/5G modem support
+            - BBR
+            - ZRAM
 
-            Source: ImmortalWrt
-            Branch: ${{ github.event.inputs.branch || 'openwrt-24.10' }}
             Build: #${{ github.run_number }}
 
-          files: |
-            openwrt/bin/targets/ipq40xx/generic/*squashfs-sysupgrade.bin
-            openwrt/bin/targets/ipq40xx/generic/*factory.ubi
+          files: firmware/*
+          fail_on_unmatched_files: true
+          make_latest: true
