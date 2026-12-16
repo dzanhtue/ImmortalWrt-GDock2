@@ -1,3 +1,10 @@
+ name: Tải lại gói libcronet nếu lỗi
+        working-directory: openwrt
+        run: |
+          for i in 1 2 3; do
+            make package/feeds/packages/libcronet/download V=s && break
+            sleep 5
+          done
 name: Build DoanDuy ImmortalWrt - G-Dock 2.0
 
 on:
